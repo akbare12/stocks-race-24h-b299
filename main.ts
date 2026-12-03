@@ -1,7 +1,8 @@
 // Pacer-only stocks bot: the hello names the universe, each batch carries
 // one bar per symbol, and the reply carries orders. No signal is read at
-// all: buys are paced on a fixed bar clock, rotating through the symbols,
-// and positions leave only on take-profit, stop-loss, or a peak flip.
+// all: grid buys for every symbol are paced on a fixed bar clock inside a
+// capped sleeve, and positions leave only on take-profit, stop-loss, or a
+// peak flip.
 import { runBars } from './vendor/makefun-bars.ts';
 import type { BarsState, Batch, OrderInput } from './vendor/makefun-bars.ts';
 
@@ -17,7 +18,6 @@ const UNTIL_TRADES = 30;
 const BUY_SLIP = 60;
 const SELL_SLIP = 120;
 
-let rotation = 0;
 let filledTrades = 0;
 const peakValue = new Map<string, bigint>();
 
@@ -61,24 +61,28 @@ function onBatch(state: BarsState, batch: Batch): OrderInput[] {
 
   const symbols = state.hello.symbols.map((s) => s.symbol);
   const paceBar = batch.seq % EVERY === 0;
-  if (paceBar && filledTrades < UNTIL_TRADES && symbols.length > 0) {
-    const symbol = symbols[rotation % symbols.length];
-    rotation += 1;
-    const room = state.weightRoom(symbol);
-    const cashRoom = state.cash > RESERVE ? state.cash - RESERVE : 0n;
-    const sleeveRoom = SLEEVE > deployed ? SLEEVE - deployed : 0n;
-    let amount = GRID;
-    if (room < amount) amount = room;
-    if (cashRoom < amount) amount = cashRoom;
-    if (sleeveRoom < amount) amount = sleeveRoom;
-    if (!selling.has(symbol) && state.latest.has(symbol) && amount >= GRID) {
-      orders.push({
-        side: 'buy',
-        symbol,
-        notional_quote_units: amount,
-        max_slippage_bps: BUY_SLIP,
-        client_id: `b299b-${batch.seq}-${symbol}`,
-      });
+  if (paceBar && filledTrades < UNTIL_TRADES) {
+    let committed = 0n;
+    for (const symbol of symbols) {
+      const room = state.weightRoom(symbol);
+      const cashRoom =
+        state.cash > RESERVE + committed ? state.cash - RESERVE - committed : 0n;
+      const sleeveRoom =
+        SLEEVE > deployed + committed ? SLEEVE - deployed - committed : 0n;
+      let amount = GRID;
+      if (room < amount) amount = room;
+      if (cashRoom < amount) amount = cashRoom;
+      if (sleeveRoom < amount) amount = sleeveRoom;
+      if (!selling.has(symbol) && state.latest.has(symbol) && amount >= GRID) {
+        orders.push({
+          side: 'buy',
+          symbol,
+          notional_quote_units: amount,
+          max_slippage_bps: BUY_SLIP,
+          client_id: `b299b-${batch.seq}-${symbol}`,
+        });
+        committed += amount;
+      }
     }
   }
   return orders;
